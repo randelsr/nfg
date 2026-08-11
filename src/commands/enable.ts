@@ -1,4 +1,4 @@
-import type { AssetType } from '../core/frontmatter.js';
+import { ASSET_TYPES, type AssetType } from '../core/frontmatter.js';
 import { resolveScope, type ScopeFlags } from '../core/scope.js';
 import { enableAsset } from '../core/service.js';
 
@@ -7,12 +7,10 @@ export interface EnableCommandOptions extends ScopeFlags {
   yes?: boolean;
 }
 
-const VALID_TYPES: readonly AssetType[] = ['skill', 'agent', 'command'];
-
 function parseType(raw: string | undefined): AssetType | undefined {
   if (raw === undefined) return undefined;
-  if ((VALID_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
-  throw new Error(`Unknown asset type "${raw}" -- expected one of: ${VALID_TYPES.join(', ')}.`);
+  if ((ASSET_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
+  throw new Error(`Unknown asset type "${raw}" -- expected one of: ${ASSET_TYPES.join(', ')}.`);
 }
 
 /** `nfg enable [type] [name]`. A single positional arg is treated as
@@ -45,6 +43,7 @@ export async function runEnable(typeArg: string | undefined, nameArg: string | u
           name: outcome.asset.name,
           scope: scope.kind,
           targetPath: outcome.entry.targetPath,
+          registeredEvents: outcome.entry.registeredEvents ?? null,
           note: outcome.shadowNote,
           backupPath: outcome.backupPath,
         },
@@ -63,6 +62,13 @@ export async function runEnable(typeArg: string | undefined, nameArg: string | u
   } else {
     console.log(`Refreshed ${label} at ${scope.kind} scope -> ${outcome.entry.targetPath} (catalog had newer content).`);
     if (outcome.backupPath) console.log(`  local edits backed up to ${outcome.backupPath}`);
+  }
+  // Hooks are the one type where the copy alone isn't the whole story, so say
+  // what got registered -- and that it needs a fresh session to take effect.
+  const events = outcome.entry.registeredEvents;
+  if (events?.length) {
+    console.log(`  registered in settings.json for: ${events.join(', ')}`);
+    console.log('  hooks load at session start -- restart Claude Code (or run /hooks) to pick it up.');
   }
   if (outcome.shadowNote) console.log(outcome.shadowNote);
 }

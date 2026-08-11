@@ -7,6 +7,7 @@ import * as ledger from './ledger.js';
 import type { LedgerEntry } from './ledger.js';
 import { listCatalog } from './catalog.js';
 import { backupAsset, backupStamp, hashPath, installAsset } from './installer.js';
+import { registerHook } from './settings.js';
 import { loadConfig, saveConfig, type NfgConfig, type UpdateCadence } from './config.js';
 import { configDir, globalClaudeDir } from './paths.js';
 import { changedFiles, commitsBehind, currentSha, ghAuthStatus, pull, remoteSha, remoteUrl } from './git.js';
@@ -294,7 +295,19 @@ function resyncAssets(force: boolean, catalogSha: string | null): ResyncResult {
       backups.push(backupPath);
     }
     const result = installAsset(asset.path, asset.type, asset.name, claudeDir);
-    ledger.record({ ...entry, sourceSha: catalogSha, checksum: result.checksum, installedAt: new Date().toISOString() });
+    // A hook's event bindings live in settings.json, not in the files we just
+    // copied -- so a catalog change that adds or renames a binding has to be
+    // re-registered here too, or the new scripts would sit behind the old
+    // stanzas. Idempotent, so it no-ops when the bindings didn't change.
+    const registeredEvents =
+      asset.type === 'hook' ? registerHook(claudeDir, asset.name, asset.events ?? [], stamp) : entry.registeredEvents;
+    ledger.record({
+      ...entry,
+      sourceSha: catalogSha,
+      checksum: result.checksum,
+      installedAt: new Date().toISOString(),
+      ...(registeredEvents ? { registeredEvents } : {}),
+    });
     updated.push({ ...base, backupPath });
   }
 

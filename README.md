@@ -1,9 +1,9 @@
 # nfg
 
 `nfg` is a personal CLI that installs, removes, and keeps updated your Claude
-Code **skills, agents, and commands** -- individually -- across every machine
-you work on. It's backed by a single private GitHub monorepo (this repo: CLI
-code + a `catalog/` of every asset) and self-updates on a schedule. `gh` (the
+Code **skills, agents, commands, and hooks** -- individually -- across every
+machine you work on. It's backed by a single private GitHub monorepo (this repo:
+CLI code + a `catalog/` of every asset) and self-updates on a schedule. `gh` (the
 GitHub CLI) is a hard prerequisite and is assumed present + authenticated on
 every device.
 
@@ -12,6 +12,14 @@ flag, so `enable` copies a file into `~/.claude` (or a project's `.claude`)
 and `disable` removes it. `nfg` is a thin, scriptable manager around exactly
 that -- a loose-file manager, not the native plugin-bundle system, which is
 what makes per-asset enable/disable possible in the first place.
+
+**Hooks are the one exception.** A hook script sitting in `~/.claude/hooks/`
+does nothing until `settings.json` names it, so `enable` for a hook has a second
+half: it also merges that hook's event bindings into the target scope's
+`settings.json`, and `disable` strips them back out. That file is yours, not
+nfg's, so every write preserves unrelated keys, is atomic, backs the file up
+first, and leaves no residue behind when the last hook is removed. See
+[wiki/decisions/0004](wiki/decisions/0004-hooks-need-settings-registration.md).
 
 ## Install
 
@@ -62,7 +70,7 @@ e.g. piped through `cat`/`jq`, or CI).
 
 ## Command reference
 
-`<type>` is one of `skill`, `agent`, or `command`. Global flags available on
+`<type>` is one of `skill`, `agent`, `command`, or `hook`. Global flags available on
 every command: `--project`/`-p` (target the current project's `.claude`),
 `--global`/`-g` (target `~/.claude`, the default), `--json` (machine-readable
 output), `--yes`/`-y` (assume yes to any prompts), `--verbose`.
@@ -84,7 +92,13 @@ Removes an installed asset. Warns and refuses (exit 1) before deleting a
 file `nfg` didn't install (hand-placed, or installed some other way) unless
 you pass `--yes`.
 
-### `nfg list [--type skill|agent|command] [--installed|--available] [--scope global|project] [--json]`
+For a hook, `enable` additionally registers its `events:` bindings in that
+scope's `settings.json` (and re-registers if you've since hand-edited them
+away), and `disable` removes them. Hooks are read at session start, so a newly
+enabled hook needs a Claude Code restart to take effect -- and a newly disabled
+one keeps running until the current session ends.
+
+### `nfg list [--type skill|agent|command|hook] [--installed|--available] [--scope global|project] [--json]`
 
 Scriptable inventory. Default scope set is `global` plus `project` only when
 the current directory is inside a project; `--scope` narrows to exactly one.

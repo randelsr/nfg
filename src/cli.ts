@@ -74,7 +74,7 @@ async function main(): Promise<void> {
 
   cli
     .command('list', 'List available/installed assets')
-    .option('--type <type>', 'Filter by asset type (skill|agent|command)')
+    .option('--type <type>', 'Filter by asset type (skill|agent|command|hook)')
     .option('--installed', 'Only show installed assets')
     .option('--available', 'Only show catalog assets not yet installed')
     .option('--scope <scope>', 'Filter by scope (global|project)')

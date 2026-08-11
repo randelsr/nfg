@@ -4,6 +4,7 @@ import type { AssetType } from './frontmatter.js';
 import type { Scope, ScopeKind } from './scope.js';
 import { findAsset, listCatalog, type CatalogAsset } from './catalog.js';
 import { backupAsset, backupStamp, hashPath, installAsset, removeAsset, targetPathFor } from './installer.js';
+import { registerHook, unregisterHook } from './settings.js';
 import * as ledger from './ledger.js';
 import type { LedgerEntry } from './ledger.js';
 import { currentSha } from './git.js';
@@ -29,7 +30,8 @@ function scopeProjectPath(scope: Scope): string | null {
 /**
  * Same-name shadow precedence: skills favor the global (personal) copy;
  * agents favor the project copy. Commands have no documented precedence
- * rule upstream, so nfg does not compute a shadow note/flag for them.
+ * rule upstream, and hooks don't shadow at all -- Claude Code runs the union
+ * of every scope's hooks -- so nfg computes no shadow note/flag for either.
  */
 export function precedenceWinner(type: AssetType): ScopeKind | null {
   if (type === 'skill') return 'global';
@@ -91,7 +93,14 @@ export interface EnableOptions {
   yes?: boolean;
 }
 
-function recordInstall(asset: CatalogAsset, scope: Scope, projectPath: string | null, sourceSha: string | null, result: { targetPath: string; checksum: string }): LedgerEntry {
+function recordInstall(
+  asset: CatalogAsset,
+  scope: Scope,
+  projectPath: string | null,
+  sourceSha: string | null,
+  result: { targetPath: string; checksum: string },
+  registeredEvents?: string[],
+): LedgerEntry {
   const entry: LedgerEntry = {
     type: asset.type,
     name: asset.name,
@@ -102,8 +111,22 @@ function recordInstall(asset: CatalogAsset, scope: Scope, projectPath: string | 
     checksum: result.checksum,
     installedAt: new Date().toISOString(),
   };
+  if (registeredEvents) entry.registeredEvents = registeredEvents;
   ledger.record(entry);
   return entry;
+}
+
+/**
+ * The second half of enabling a hook. Copying a hook's files into
+ * `.claude/hooks/` does nothing on its own -- Claude Code only runs a hook that
+ * `settings.json` names -- so this registers its declared event bindings.
+ * Returns the registered event names, or undefined for every other asset type
+ * (which really are presence-of-file). Idempotent: the write is skipped when
+ * settings.json already says the right thing.
+ */
+function registerFor(asset: CatalogAsset, scope: Scope, stamp: string): string[] | undefined {
+  if (asset.type !== 'hook') return undefined;
+  return registerHook(scope.claudeDir, asset.name, asset.events ?? [], stamp);
 }
 
 /**
@@ -129,6 +152,9 @@ export async function enableAsset(type: AssetType | undefined, name: string, sco
   const projectPath = scopeProjectPath(scope);
   const existing = ledger.get(asset.type, asset.name, scope.kind, projectPath);
   const sha = await currentSha(repoRoot());
+  // One stamp for the whole call, so an asset backup and a settings.json
+  // backup from the same enable land under one directory.
+  const stamp = backupStamp();
 
   let status: EnableStatus;
   let backupPath: string | null = null;
@@ -147,21 +173,29 @@ export async function enableAsset(type: AssetType | undefined, name: string, sco
     }
 
     if (locallyModified) {
-      backupPath = backupAsset(asset.type, asset.name, existing.targetPath, backupStamp());
+      backupPath = backupAsset(asset.type, asset.name, existing.targetPath, stamp);
       const result = installAsset(asset.path, asset.type, asset.name, scope.claudeDir);
-      entry = recordInstall(asset, scope, projectPath, sha, result);
+      entry = recordInstall(asset, scope, projectPath, sha, result, registerFor(asset, scope, stamp));
       status = 'refreshed';
     } else if (installedHash === catalogHash) {
       status = 'up-to-date';
       entry = existing;
+      // The files are current, but settings.json may not be (hand-edited, or
+      // written by an older manifest). Re-register -- it no-ops when correct --
+      // and re-record only if what's registered actually changed.
+      const events = registerFor(asset, scope, stamp);
+      if (events && JSON.stringify(existing.registeredEvents ?? []) !== JSON.stringify(events)) {
+        entry = { ...existing, registeredEvents: events };
+        ledger.record(entry);
+      }
     } else {
       const result = installAsset(asset.path, asset.type, asset.name, scope.claudeDir);
-      entry = recordInstall(asset, scope, projectPath, sha, result);
+      entry = recordInstall(asset, scope, projectPath, sha, result, registerFor(asset, scope, stamp));
       status = 'refreshed';
     }
   } else {
     const result = installAsset(asset.path, asset.type, asset.name, scope.claudeDir);
-    entry = recordInstall(asset, scope, projectPath, sha, result);
+    entry = recordInstall(asset, scope, projectPath, sha, result, registerFor(asset, scope, stamp));
     status = 'installed';
   }
 
@@ -182,6 +216,9 @@ export interface DisableOutcome {
   type: AssetType;
   name: string;
   targetPath: string;
+  /** For hooks: the settings.json event bindings that were removed. Empty for
+   * every other type, and for a hook that wasn't registered. */
+  unregisteredEvents: string[];
 }
 
 export interface DisableOptions {
@@ -192,7 +229,7 @@ export interface DisableOptions {
 function resolveDisableType(name: string, scope: Scope, projectPath: string | null, type?: AssetType): AssetType {
   if (type) return type;
   const candidates: AssetType[] = [];
-  for (const t of ['skill', 'agent', 'command'] as const) {
+  for (const t of ['skill', 'agent', 'command', 'hook'] as const) {
     const tracked = ledger.get(t, name, scope.kind, projectPath);
     const tp = targetPathFor(t, name, scope.claudeDir);
     if (tracked || fs.existsSync(tp)) candidates.push(t);
@@ -218,6 +255,12 @@ function resolveDisableType(name: string, scope: Scope, projectPath: string | nu
  * - present on disk but NOT tracked by the ledger (hand-placed/pre-existing,
  *   or installed by something other than nfg) -- refuses to delete unless
  *   `opts.yes` is set (status "untracked-blocked" vs "untracked-removed").
+ *
+ * Disabling a hook also strips its stanzas from the scope's settings.json --
+ * deleting the scripts alone would leave Claude Code invoking paths that no
+ * longer exist. That runs whenever files are actually removed, including for a
+ * hook whose ledger entry went stale, so a settings.json can never outlive the
+ * scripts it points at.
  */
 export function disableAsset(type: AssetType | undefined, name: string, scope: Scope, opts: DisableOptions = {}): DisableOutcome {
   const projectPath = scopeProjectPath(scope);
@@ -226,21 +269,25 @@ export function disableAsset(type: AssetType | undefined, name: string, scope: S
   const tracked = ledger.get(resolvedType, name, scope.kind, projectPath);
   const existsOnDisk = fs.existsSync(targetPath);
 
+  const unregister = (): string[] =>
+    resolvedType === 'hook' ? unregisterHook(scope.claudeDir, name, backupStamp()) : [];
+
   if (tracked) {
     if (existsOnDisk) removeAsset(targetPath);
+    const unregisteredEvents = unregister();
     ledger.forget(resolvedType, name, scope.kind, projectPath);
-    return { status: existsOnDisk ? 'removed' : 'already-removed', type: resolvedType, name, targetPath };
+    return { status: existsOnDisk ? 'removed' : 'already-removed', type: resolvedType, name, targetPath, unregisteredEvents };
   }
 
   if (!existsOnDisk) {
-    return { status: 'not-installed', type: resolvedType, name, targetPath };
+    return { status: 'not-installed', type: resolvedType, name, targetPath, unregisteredEvents: [] };
   }
 
   if (!opts.yes) {
-    return { status: 'untracked-blocked', type: resolvedType, name, targetPath };
+    return { status: 'untracked-blocked', type: resolvedType, name, targetPath, unregisteredEvents: [] };
   }
   removeAsset(targetPath);
-  return { status: 'untracked-removed', type: resolvedType, name, targetPath };
+  return { status: 'untracked-removed', type: resolvedType, name, targetPath, unregisteredEvents: unregister() };
 }
 
 // ---------------------------------------------------------------------------

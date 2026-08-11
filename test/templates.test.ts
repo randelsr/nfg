@@ -1,6 +1,17 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseFrontmatter, validateFrontmatter } from '../src/core/frontmatter.js';
-import { renderAgent, renderCommand, renderSkill, renderTemplate } from '../src/templates/index.js';
+import { parseFrontmatter, parseHookEvents, validateFrontmatter } from '../src/core/frontmatter.js';
+import {
+  renderAgent,
+  renderCommand,
+  renderHook,
+  renderHookScript,
+  renderSkill,
+  renderTemplate,
+  writeScaffoldExtras,
+} from '../src/templates/index.js';
 
 /**
  * Pure-function tests for src/templates/* -- no filesystem, no sandbox
@@ -56,5 +67,43 @@ describe('templates', () => {
       expect(data.description).toBe(tricky);
       expect(validateFrontmatter(type, data).valid).toBe(true);
     }
+  });
+
+  describe('hook', () => {
+    it('scaffolds frontmatter with a real, valid event binding', () => {
+      // An empty `events:` list would fail validation the instant $EDITOR
+      // closes, so the scaffold has to declare a working one.
+      const { data } = parseFrontmatter(renderHook('my-hook', 'Does a thing.'));
+      expect(validateFrontmatter('hook', data).valid).toBe(true);
+      expect(parseHookEvents(data.events).events).toEqual([
+        { event: 'PreToolUse', matcher: 'Bash', command: 'hook.sh' },
+      ]);
+    });
+
+    it('scaffolds a script that allows everything, so a stub is safe to install', () => {
+      const script = renderHookScript('my-hook');
+      expect(script.startsWith('#!/usr/bin/env bash')).toBe(true);
+      expect(script).toContain('exit 0');
+      expect(script).toContain('my-hook');
+    });
+
+    it('writeScaffoldExtras drops an executable hook.sh next to the manifest', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nfg-tpl-'));
+      try {
+        const manifest = path.join(dir, 'HOOK.md');
+        fs.writeFileSync(manifest, renderHook('my-hook', 'Does a thing.'));
+
+        const written = writeScaffoldExtras('hook', manifest, 'my-hook');
+        expect(written).toEqual([path.join(dir, 'hook.sh')]);
+        expect(() => fs.accessSync(written[0]!, fs.constants.X_OK)).not.toThrow();
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('writeScaffoldExtras is a no-op for single-file types', () => {
+      expect(writeScaffoldExtras('skill', '/tmp/whatever/SKILL.md', 'x')).toEqual([]);
+      expect(writeScaffoldExtras('agent', '/tmp/whatever/a.md', 'x')).toEqual([]);
+    });
   });
 });

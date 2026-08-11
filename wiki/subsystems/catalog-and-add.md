@@ -10,7 +10,7 @@ command that scaffolds it, commits it, and pushes it so every device gets it.
 - `catalog/` — the source of truth: `skills/<name>/SKILL.md` (directory + optional supporting files),
   `agents/<name>.md`, `commands/<name>.md`. Resolved as `repoRoot()/catalog`
   (`src/core/paths.ts#catalogDir`).
-- `src/templates/{skill,agent,command,index}.ts` — scaffold renderers producing valid frontmatter per
+- `src/templates/{skill,agent,command,hook,index}.ts` — scaffold renderers producing valid frontmatter per
   type (`renderTemplate(type,name,description)`).
 - `src/commands/add.ts` — `nfg add <type> <name> [--no-edit] [--description]`: validate kebab-case name
   → collision check → render template → open `$EDITOR` → **re-validate frontmatter** (clean up the

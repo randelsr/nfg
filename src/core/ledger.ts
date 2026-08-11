@@ -27,6 +27,12 @@ export interface LedgerEntry {
    * see installer.ts#hashPath for exactly what's hashed. */
   checksum: string;
   installedAt: string;
+  /** For hooks only: the settings.json event names registered at install time.
+   * Hooks are the one type whose enablement isn't purely presence-of-file, so
+   * this is what lets `doctor` notice a hook whose scripts are installed but
+   * whose settings.json registration has drifted away. Absent for every other
+   * type, and for entries written before hooks existed. */
+  registeredEvents?: string[];
 }
 
 export interface LedgerState {

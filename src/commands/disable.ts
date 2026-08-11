@@ -1,4 +1,4 @@
-import type { AssetType } from '../core/frontmatter.js';
+import { ASSET_TYPES, type AssetType } from '../core/frontmatter.js';
 import { resolveScope, type ScopeFlags } from '../core/scope.js';
 import { disableAsset } from '../core/service.js';
 
@@ -7,12 +7,10 @@ export interface DisableCommandOptions extends ScopeFlags {
   yes?: boolean;
 }
 
-const VALID_TYPES: readonly AssetType[] = ['skill', 'agent', 'command'];
-
 function parseType(raw: string | undefined): AssetType | undefined {
   if (raw === undefined) return undefined;
-  if ((VALID_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
-  throw new Error(`Unknown asset type "${raw}" -- expected one of: ${VALID_TYPES.join(', ')}.`);
+  if ((ASSET_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
+  throw new Error(`Unknown asset type "${raw}" -- expected one of: ${ASSET_TYPES.join(', ')}.`);
 }
 
 /** `nfg disable [type] [name]`. Same optional-type convention as `enable`:
@@ -61,5 +59,10 @@ export async function runDisable(typeArg: string | undefined, nameArg: string | 
       );
       process.exitCode = 1;
       break;
+  }
+
+  if (outcome.unregisteredEvents.length > 0) {
+    console.log(`  unregistered from settings.json for: ${outcome.unregisteredEvents.join(', ')}`);
+    console.log('  the hook keeps running until this session ends -- restart Claude Code to drop it.');
   }
 }

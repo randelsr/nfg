@@ -9,12 +9,20 @@ import { backupsDir } from './paths.js';
  * the checksum used to detect local edits (see ledger.ts#isLocallyModified).
  */
 
-const TYPE_DIRS: Record<AssetType, string> = { skill: 'skills', agent: 'agents', command: 'commands' };
+const TYPE_DIRS: Record<AssetType, string> = { skill: 'skills', agent: 'agents', command: 'commands', hook: 'hooks' };
 
-/** Skills install as a directory (SKILL.md + optional supporting files);
- * agents and commands install as a single `.md` file. */
+/** Skills and hooks install as a directory (SKILL.md / HOOK.md plus supporting
+ * files); agents and commands install as a single `.md` file. */
 export function isDirType(type: AssetType): boolean {
-  return type === 'skill';
+  return type === 'skill' || type === 'hook';
+}
+
+/** The manifest file at the root of a directory-type asset. Single-file types
+ * have none. */
+export function manifestFileFor(type: AssetType): string | null {
+  if (type === 'skill') return 'SKILL.md';
+  if (type === 'hook') return 'HOOK.md';
+  return null;
 }
 
 /**
@@ -99,7 +107,29 @@ export function installAsset(sourcePath: string, type: AssetType, name: string, 
   } else {
     fs.copyFileSync(sourcePath, target);
   }
+  if (type === 'hook') makeScriptsExecutable(target);
   return { targetPath: target, checksum: hashPath(target) };
+}
+
+/**
+ * `chmod +x` every `.sh` under an installed hook. Claude Code executes hook
+ * commands directly, so a script that arrives without the exec bit fails at
+ * runtime with a bare "permission denied" and no indication why. Git preserves
+ * the bit through a clone, but `fs.cpSync` is the only thing standing between
+ * the catalog and disk here, so this makes it unconditional. Mode is widened to
+ * match the file's existing read permissions (0o755 from a typical 0o644).
+ */
+function makeScriptsExecutable(root: string): void {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      makeScriptsExecutable(full);
+    } else if (entry.isFile() && entry.name.endsWith('.sh')) {
+      const { mode } = fs.statSync(full);
+      // Mirror each granted read bit into the matching execute bit.
+      fs.chmodSync(full, mode | ((mode & 0o444) >> 2));
+    }
+  }
 }
 
 /** Remove an installed asset's path (file or directory) if present. */

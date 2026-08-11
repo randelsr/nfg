@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseFrontmatter, serializeFrontmatter, validateFrontmatter } from '../src/core/frontmatter.js';
+import { parseFrontmatter, parseHookEvents, serializeFrontmatter, validateFrontmatter } from '../src/core/frontmatter.js';
 
 const SKILL_MD = `---
 name: next-phase
@@ -55,5 +55,64 @@ describe('frontmatter', () => {
   it('treats blank-string fields as missing', () => {
     const result = validateFrontmatter('skill', { name: '  ', description: 'ok' });
     expect(result.valid).toBe(false);
+  });
+});
+
+describe('parseHookEvents', () => {
+  const ok = [{ event: 'PreToolUse', matcher: 'Edit|Write', command: 'guard.sh' }];
+
+  it('parses a well-formed binding, keeping optional fields only when present', () => {
+    const { events, errors } = parseHookEvents([...ok, { event: 'Stop', command: 'bye.sh', timeout: 5 }]);
+    expect(errors).toEqual([]);
+    expect(events).toEqual([
+      { event: 'PreToolUse', matcher: 'Edit|Write', command: 'guard.sh' },
+      { event: 'Stop', command: 'bye.sh', timeout: 5 },
+    ]);
+  });
+
+  it('rejects an events list that is missing, empty, or not a list', () => {
+    for (const value of [undefined, null, [], 'PreToolUse', {}]) {
+      expect(parseHookEvents(value).errors).toHaveLength(1);
+    }
+  });
+
+  it('rejects an unknown event name', () => {
+    const { errors } = parseHookEvents([{ event: 'WhenIFeelLikeIt', command: 'x.sh' }]);
+    expect(errors[0]).toMatch(/not a known Claude Code hook event/);
+  });
+
+  it('rejects a command that escapes the hook directory', () => {
+    // The command is joined onto the hook's install dir to build the absolute
+    // path written into settings.json, so this is a real escape, not a nit.
+    for (const command of ['/bin/sh', '../../../bin/sh', 'a/../../b.sh']) {
+      const { errors } = parseHookEvents([{ event: 'PreToolUse', command }]);
+      expect(errors.join(' ')).toMatch(/must stay inside the hook's own directory/);
+    }
+  });
+
+  it('rejects a missing or mistyped command, matcher, or timeout', () => {
+    expect(parseHookEvents([{ event: 'PreToolUse' }]).errors.join(' ')).toMatch(/command is required/);
+    expect(parseHookEvents([{ event: 'PreToolUse', command: 'x.sh', matcher: 7 }]).errors.join(' ')).toMatch(/matcher must be a string/);
+    expect(parseHookEvents([{ event: 'PreToolUse', command: 'x.sh', timeout: 'soon' }]).errors.join(' ')).toMatch(/timeout must be a number/);
+    expect(parseHookEvents(['not-a-mapping']).errors.join(' ')).toMatch(/must be a mapping/);
+  });
+
+  it('returns no events at all when any binding is invalid', () => {
+    // All-or-nothing: half a hook registered in settings.json would be worse
+    // than none, because nothing would report the missing half.
+    const { events, errors } = parseHookEvents([...ok, { event: 'Nope', command: 'x.sh' }]);
+    expect(errors).not.toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('surfaces those errors through validateFrontmatter for a hook', () => {
+    const valid = validateFrontmatter('hook', { name: 'h', description: 'd', events: ok });
+    expect(valid.valid).toBe(true);
+
+    const invalid = validateFrontmatter('hook', { name: 'h', description: 'd', events: [{ event: 'Nope', command: 'x.sh' }] });
+    expect(invalid.valid).toBe(false);
+
+    const missing = validateFrontmatter('hook', { name: 'h', description: 'd' });
+    expect(missing.errors.join(' ')).toMatch(/Missing required frontmatter field "events"/);
   });
 });
