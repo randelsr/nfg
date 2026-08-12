@@ -2,6 +2,26 @@
 
 Newest first. One line per durable event: `## [YYYY-MM-DD] <op> | <title>`.
 
+## [2026-08-11] experiment | settled: EnterWorktree works in a repo with no origin
+Closed the one open unknown from the review pass. `worktree.baseRef` defaults to `fresh`, documented as
+branching from `origin/<default-branch>` — so a repository with no remote (exactly what the new
+missing-repository failsafe creates) might have had no resolvable base, leaving the guard blocking with
+only the escape-hatch marker as a way out. Method: put this repo into that state directly rather than
+reasoning about it — `git remote remove origin` (which also drops the `refs/remotes/origin/*` refs),
+confirmed `origin/main` was unresolvable, then called `EnterWorktree`.
+
+Result: **it works, and falls back to `HEAD`.** The worktree came up on `worktree-chore-noremote-probe`
+based at `34f9c2e` (the session's branch head), not at local `main` (`50dbd8b`) — so the fallback is
+HEAD, not the local default branch. No error, no deadlock. Restored `origin`, re-fetched, re-set
+`origin/HEAD`; no leftover worktrees or branches.
+
+Two consequences. The hook needs no behavioral change: the guard only fires when `HEAD` *is* the default
+branch, so a HEAD fallback lands on the same commit and the scripts' "branched off `<branch>`" wording
+stays accurate in both cases. But `HOOK.md`'s flat claim that `EnterWorktree` "branches it off
+`origin/<default-branch>`" was imprecise and is now corrected with the fallback recorded, and the
+guard's uncommitted-work advice now says "branches from a committed ref" rather than "from the remote's
+`<branch>`" — true regardless of whether a remote exists.
+
 ## [2026-08-11] update | worktree-per-task: failsafe for projects with no git repo
 Closed the largest remaining hole in "always work from recoverable state": the guard allowed every
 edit outside a git repository, so an un-versioned project had no branch, no history and no undo —

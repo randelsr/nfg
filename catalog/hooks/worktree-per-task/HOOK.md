@@ -19,9 +19,17 @@ run in its own Claude worktree.
 ## How it works
 
 Claude Code's `EnterWorktree` tool already does the real work: it creates a
-worktree under `.claude/worktrees/<name>`, branches it off
-`origin/<default-branch>`, and switches the session's working directory into it.
-This hook does two things around that tool.
+worktree under `.claude/worktrees/<name>`, branches it, and switches the
+session's working directory into it. This hook does two things around that tool.
+
+The base is governed by the `worktree.baseRef` setting, which defaults to
+`fresh` — `origin/<default-branch>`. **In a repository with no remote it falls
+back to `HEAD`** (verified against Claude Code 2.1.227 by removing `origin` and
+creating a worktree: it based off the session's `HEAD`, not the local default
+branch, and did not error). That matters because the missing-repository
+failsafe below creates exactly such repositories. It is also why the guard's
+"branched off `<branch>`" wording is accurate either way: the guard only fires
+when `HEAD` *is* the default branch, so the fallback lands on the same commit.
 
 **It authorizes it.** `EnterWorktree` deliberately refuses to fire unless the
 user asks for a worktree or project instructions call for one. `nudge.sh`

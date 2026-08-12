@@ -144,8 +144,8 @@ EnterWorktree tool here; this repository's policy requires it.
   2. Redo this edit inside the worktree.
 
 If the work you are continuing is already in this working tree (uncommitted), a
-worktree would strand it -- it branches from the remote's ${WT_BRANCH}, not from
-your working copy. Move the branch under your changes instead:
+worktree would strand it -- it branches from a committed ref, never from your
+working copy. Move the branch under your changes instead:
 git switch -c <type>-<slug>
 ${existing_block}
 If this change genuinely belongs on ${WT_BRANCH} in this checkout, the user can
