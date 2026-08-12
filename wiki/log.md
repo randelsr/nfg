@@ -2,6 +2,31 @@
 
 Newest first. One line per durable event: `## [YYYY-MM-DD] <op> | <title>`.
 
+## [2026-08-11] update | worktree-per-task: failsafe for projects with no git repo
+Closed the largest remaining hole in "always work from recoverable state": the guard allowed every
+edit outside a git repository, so an un-versioned project had no branch, no history and no undo —
+strictly worse than the wrong-branch case the hook already blocked. It now denies edits inside a
+*project-shaped* directory with no repo and instructs Claude to ask the user before proposing
+`git init -b main && git add -A && git commit -m "initial commit"`, showing `git status --short`
+first so the initial commit can't quietly sweep up secrets or build output.
+
+Scoped narrowly on purpose, because the blunt version is a trap: it fires only when an ancestor holds
+a project marker (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Makefile`, `tsconfig.json`,
+…), and never in `$TMPDIR`/`/tmp`/`/var/tmp`/`/var/folders`, `~/.claude`, `~/.config`, `~/.cache`,
+`~/.local`, or at `$HOME` itself — `git init` in a home directory is a footgun *and* would make this
+hook treat all of `$HOME` as a repo on its default branch. Per-project opt-out:
+`touch <project>/.claude-allow-no-git`. Subagents are told to hand the change back rather than stand up
+a repository. What makes the whole thing non-deadlocking is that a repo with an unborn HEAD has no
+default-branch ref, so `wt_guarded` bails and the just-initialized project is not immediately
+re-blocked; that was previously accidental and is now pinned by a test.
+
+Writing the tests surfaced that the fixtures had to live outside the system temp directory — the
+failsafe exempts temp dirs by design, so `/tmp` fixtures were being waved through and every assertion
+passed for the wrong reason (including the `$HOME` ones, which never reached the `$HOME` logic at all).
+They now mkdtemp under `os.homedir()` and clean up after themselves. Verified: 296/296 vitest (was 284),
+`tsc --noEmit` clean, and a live lifecycle run against the installed hook — un-versioned project denied,
+post-`git init` allowed, post-first-commit back to the normal worktree policy.
+
 ## [2026-08-11] update | hook review pass: fixed 3 defects, closed 4 gaps
 Peer review of the day-old hook work against the upstream hooks reference (`code.claude.com/docs/en/hooks`),
 with each claim tested rather than asserted. Three real defects, all now fixed and covered:

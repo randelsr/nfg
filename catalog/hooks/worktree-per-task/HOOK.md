@@ -34,18 +34,59 @@ default branch, so they cost nothing once you are inside a worktree.
 any edit whose target file would land on the default branch in the primary
 checkout, and returns the instruction for getting out of that state.
 
-The guard keys on the **target file's** repository rather than the session's
+The guard keys on the **target file's** location rather than the session's
 working directory, so it stays correct when a session edits files outside the
 directory it started in.
+
+## The missing-repository failsafe
+
+A worktree policy is pointless if the project isn't under version control at
+all — no branch, no history, nothing to undo an edit with. So the guard also
+denies an edit inside a **project-shaped directory that has no git repository**,
+and tells Claude to *ask you first* before proposing:
+
+```sh
+git init -b main
+git add -A
+git commit -m "initial commit"
+```
+
+Claude is instructed to show you `git status --short` before staging, so
+nothing unexpected — secrets, build output, large binaries — ends up in the
+first commit, and never to run it without your agreement.
+
+"Project-shaped" means the nearest ancestor holds one of: `package.json`,
+`pyproject.toml`, `setup.py`, `Cargo.toml`, `go.mod`, `pom.xml`,
+`build.gradle[.kts]`, `Gemfile`, `composer.json`, `CMakeLists.txt`, `Makefile`,
+`tsconfig.json`, `requirements.txt`.
+
+It stays silent — deliberately — for everything else:
+
+- **temp areas**: `$TMPDIR`, `/tmp`, `/var/tmp`, macOS `/var/folders`
+- **config, not code**: `~/.claude`, `~/.config`, `~/.cache`, `~/.local`
+- **`$HOME` itself**, always. `git init` in a home directory is a well-known
+  footgun, and it would make this very hook treat all of `$HOME` as a repo
+  sitting on its default branch.
+- any directory with no project marker — a lone `notes.md` is not a project,
+  and nagging about it is how a guard gets switched off entirely
+
+Opt out per project with `touch <project>/.claude-allow-no-git`.
+
+A repository that exists but has **no commits yet** is never guarded: its
+default branch ref doesn't exist, so `wt_guarded` bails. That's what keeps the
+failsafe from deadlocking — `git init` would otherwise drop you straight onto
+the default branch, which is the other thing this guard blocks.
 
 ## When it does nothing
 
 An edit is allowed straight through when any of these hold:
 
 - the payload carries no file path, or `jq` is not installed
-- the path is not inside a git repository
+- the path is outside a git repository **and** not an un-versioned project
+  (see the failsafe above for exactly what that exempts)
 - the path is inside a linked worktree — the work is already isolated
 - `HEAD` is detached, or is on any branch other than the default one
+- the repository has no commits yet
 - the escape-hatch marker is present (below)
 
 Read-only work — questions, code reading, review — never trips the guard,
@@ -75,7 +116,9 @@ Tool hooks fire inside subagents too, and the payload identifies them with
 told to call `EnterWorktree` — most subagent types don't have that tool, and
 one that did would strand the parent session outside the worktree it made.
 Instead it is told to stop and hand its intended change back to whoever
-dispatched it.
+dispatched it. The same applies to the missing-repository failsafe: a subagent
+is never told to run `git init` — standing up a repository is the main
+session's call, made with you.
 
 ## Continuing uncommitted work
 

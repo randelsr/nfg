@@ -59,6 +59,65 @@ wt_detect() {
   return 0
 }
 
+# Files that mean "this directory is a project", not a scratch area. Used only
+# to decide whether a MISSING git repository is worth interrupting over.
+WT_PROJECT_MARKERS='package.json pyproject.toml setup.py Cargo.toml go.mod pom.xml build.gradle build.gradle.kts Gemfile composer.json CMakeLists.txt Makefile tsconfig.json requirements.txt'
+
+# Per-project opt-out for the missing-repository failsafe. Lives at the project
+# root because there is no .git to hide it in.
+WT_NO_GIT_MARKER='.claude-allow-no-git'
+
+# Find the nearest ancestor of $1 that looks like an un-versioned project, and
+# set WT_PROJECT / WT_PROJECT_MARKER. Returns 1 when there is nothing worth
+# interrupting over -- which is the common case and must stay cheap and quiet.
+#
+# Only meaningful when wt_detect has already FAILED: git searches upward for a
+# repository, so if it found none for this path, no ancestor is a repository
+# either.
+#
+# Deliberately silent for:
+#   - temp areas (TMPDIR, /tmp, /var/tmp, macOS /var/folders) -- scratch files
+#   - ~/.claude, ~/.config, ~/.cache, ~/.local -- config, not project work
+#   - $HOME itself -- `git init` in a home directory is a well-known footgun,
+#     and it would make this very hook treat all of $HOME as a repo on main
+#   - directories with no project marker at all -- a lone notes.md is not a
+#     project, and nagging about it is how a guard gets turned off
+wt_uninit_project() {
+  local dir=$1 parent home marker
+  home=${HOME:-/nonexistent}
+
+  while [ ! -d "$dir" ]; do
+    parent=$(dirname "$dir")
+    [ "$parent" != "$dir" ] || return 1
+    dir=$parent
+  done
+  dir=$(cd "$dir" 2>/dev/null && pwd) || return 1
+
+  case "$dir/" in
+    "$home"/.claude/* | "$home"/.config/* | "$home"/.cache/* | "$home"/.local/*) return 1 ;;
+    /tmp/* | /var/tmp/* | /var/folders/* | /private/var/folders/*) return 1 ;;
+  esac
+  if [ -n "${TMPDIR:-}" ]; then
+    case "$dir/" in "${TMPDIR%/}"/*) return 1 ;; esac
+  fi
+
+  while :; do
+    [ "$dir" = "$home" ] && return 1
+    [ "$dir" = "/" ] && return 1
+    [ -e "$dir/$WT_NO_GIT_MARKER" ] && return 1
+    for marker in $WT_PROJECT_MARKERS; do
+      if [ -e "$dir/$marker" ]; then
+        WT_PROJECT=$dir
+        WT_PROJECT_MARKER=$marker
+        return 0
+      fi
+    done
+    parent=$(dirname "$dir")
+    [ "$parent" != "$dir" ] || return 1
+    dir=$parent
+  done
+}
+
 # True when the policy applies: primary checkout, sitting on the default
 # branch, and the per-clone escape hatch is absent. Requires wt_detect first.
 wt_guarded() {

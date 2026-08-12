@@ -39,6 +39,16 @@ function git(cwd: string, args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
 }
 
+/** Same, but reports success instead of throwing -- for asserting on state. */
+function git0(cwd: string, args: string[]): boolean {
+  try {
+    execFileSync('git', args, { cwd, stdio: 'pipe' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function run(script: string, payload: unknown): string {
   return execFileSync(path.join(HOOK_DIR, script), {
     input: JSON.stringify(payload),
@@ -255,6 +265,166 @@ describe.skipIf(!hasJq)('worktree-per-task hook scripts', () => {
 
     it('tells a fresh session there are no worktrees yet', () => {
       expect(contextFor('session-start.sh', repo)).toContain('No Claude worktrees exist');
+    });
+  });
+
+  describe('guard.sh :: un-versioned project failsafe', () => {
+    // These fixtures deliberately do NOT live under the system temp directory:
+    // the failsafe exempts temp dirs by design, so a fixture in /tmp would be
+    // waved through and every assertion here would pass for the wrong reason.
+    let projBase: string;
+
+    beforeEach(() => {
+      projBase = fs.mkdtempSync(path.join(os.homedir(), '.nfg-hooktest-'));
+    });
+
+    afterEach(() => {
+      fs.rmSync(projBase, { recursive: true, force: true });
+    });
+
+    /** A project-shaped directory with no git repository. */
+    function project(name: string, marker = 'package.json'): string {
+      const dir = path.join(projBase, name);
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, marker), '{}\n');
+      return dir;
+    }
+
+    const reasonFor = (filePath: string): string => {
+      const out = run('guard.sh', { tool_name: 'Edit', tool_input: { file_path: filePath } }).trim();
+      return out === '' ? '' : JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
+    };
+
+    it('blocks an edit in a project that has no repository', () => {
+      const dir = project('api');
+      expect(decisionFor(path.join(dir, 'src', 'index.ts'))).toBe('deny');
+    });
+
+    it('tells Claude to ask first, and never to run git init unilaterally', () => {
+      const dir = project('api');
+      const reason = reasonFor(path.join(dir, 'src', 'index.ts'));
+
+      expect(reason).toContain('git init -b main');
+      expect(reason).toContain('git commit -m "initial commit"');
+      expect(reason).toMatch(/Ask the user before doing anything/);
+      expect(reason).toMatch(/Do not run it without their agreement/);
+      // The user must be able to see what the initial commit would sweep up.
+      expect(reason).toContain('git status --short');
+    });
+
+    it('finds the project root from a file nested well below it', () => {
+      const dir = project('api');
+      const deep = path.join(dir, 'src', 'a', 'b', 'c.ts');
+      expect(reasonFor(deep)).toContain(dir);
+    });
+
+    it('recognizes projects by any of the common markers', () => {
+      for (const marker of ['pyproject.toml', 'Cargo.toml', 'go.mod', 'Makefile', 'tsconfig.json']) {
+        const dir = project(`p-${marker}`, marker);
+        expect(decisionFor(path.join(dir, 'src', 'x'))).toBe('deny');
+      }
+    });
+
+    it('stays silent for a directory that is merely a directory', () => {
+      // A lone notes file is not a project; nagging here is how a guard gets
+      // switched off entirely.
+      const dir = path.join(projBase, 'notes');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'todo.md'), 'x');
+      expect(decisionFor(path.join(dir, 'todo.md'))).toBe('allow');
+    });
+
+    it('stays silent inside the system temp directory', () => {
+      // Scratch work is not project work. `base` is a mkdtemp under os.tmpdir().
+      const dir = path.join(base, 'scratch-proj');
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
+      expect(decisionFor(path.join(dir, 'src', 'x.ts'))).toBe('allow');
+    });
+
+    it('honours the per-project opt-out marker', () => {
+      const dir = project('api');
+      expect(decisionFor(path.join(dir, 'src', 'index.ts'))).toBe('deny');
+
+      fs.writeFileSync(path.join(dir, '.claude-allow-no-git'), '');
+      expect(decisionFor(path.join(dir, 'src', 'index.ts'))).toBe('allow');
+    });
+
+    it('never proposes git init at $HOME, even with a marker sitting there', () => {
+      // `git init` in a home directory is a well-known footgun, and it would
+      // make this very hook treat all of $HOME as a repo on its default branch.
+      const fakeHome = path.join(projBase, 'home');
+      fs.mkdirSync(fakeHome, { recursive: true });
+      fs.writeFileSync(path.join(fakeHome, 'package.json'), '{}\n');
+
+      const out = execFileSync(path.join(HOOK_DIR, 'guard.sh'), {
+        input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(fakeHome, 'x.ts') } }),
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, HOME: fakeHome },
+      });
+      expect(out.trim()).toBe('');
+    });
+
+    it('stays out of temp dirs and config dirs even when they look like projects', () => {
+      const fakeHome = path.join(projBase, 'home2');
+      const exempt = [
+        path.join(fakeHome, '.claude', 'skills', 'x'),
+        path.join(fakeHome, '.config', 'nfg'),
+        path.join(fakeHome, '.cache', 'thing'),
+        path.join(fakeHome, '.local', 'share', 'thing'),
+      ];
+      for (const dir of exempt) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
+
+        const out = execFileSync(path.join(HOOK_DIR, 'guard.sh'), {
+          input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'f.ts') } }),
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: { ...process.env, HOME: fakeHome },
+        });
+        expect(out.trim()).toBe('');
+      }
+    });
+
+    it('does not re-block the moment the project is initialized', () => {
+      // The whole failsafe deadlocks if it does: init leaves you on the default
+      // branch, which is the other thing this guard blocks. It works because an
+      // unborn HEAD has no branch ref yet -- pinned here so it stays true.
+      const dir = project('api');
+      expect(decisionFor(path.join(dir, 'src', 'index.ts'))).toBe('deny');
+
+      git(dir, ['init', '--quiet', '-b', 'main']);
+      expect(git0(dir, ['rev-parse', '--verify', 'HEAD'])).toBe(false); // unborn
+      expect(decisionFor(path.join(dir, 'src', 'index.ts'))).toBe('allow');
+    });
+
+    it('starts guarding normally once the first commit exists', () => {
+      const dir = project('api');
+      git(dir, ['init', '--quiet', '-b', 'main']);
+      git(dir, ['config', 'user.email', 'nfg-test@example.com']);
+      git(dir, ['config', 'user.name', 'nfg test']);
+      git(dir, ['config', 'commit.gpgsign', 'false']);
+      git(dir, ['add', '-A']);
+      git(dir, ['commit', '--quiet', '-m', 'initial commit']);
+
+      const reason = reasonFor(path.join(dir, 'src', 'index.ts'));
+      expect(reason).toContain('EnterWorktree');
+      expect(reason).not.toContain('git init');
+    });
+
+    it('tells a subagent to hand back rather than initialize anything', () => {
+      const dir = project('api');
+      const out = run('guard.sh', {
+        tool_name: 'Edit',
+        tool_input: { file_path: path.join(dir, 'src', 'index.ts') },
+        agent_id: 'agent_123',
+        agent_type: 'Explore',
+      });
+      const reason: string = JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
+      expect(reason).not.toContain('git init');
+      expect(reason).toMatch(/return what you have/);
     });
   });
 

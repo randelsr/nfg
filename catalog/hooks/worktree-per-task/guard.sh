@@ -2,18 +2,27 @@
 #
 # worktree-per-task :: PreToolUse guard (Edit | Write | NotebookEdit)
 #
-# Denies a file edit when it would land on the repository's default branch in
-# the PRIMARY checkout, and tells Claude to start the work in a Claude worktree
-# instead. Everything else is allowed through untouched.
+# Denies a file edit in either of two states that leave work unrecoverable:
 #
-# The check is keyed on the TARGET FILE's repository, not the session cwd, so it
+#   1. It would land on the repository's default branch in the PRIMARY checkout
+#      -> start the work in a Claude worktree instead.
+#   2. It is inside a project-shaped directory with no git repository at all
+#      -> ask the user to `git init` first. No repository is a bigger hole than
+#         the wrong branch: there is no history to fall back on at all.
+#
+# Everything else is allowed through untouched.
+#
+# The check is keyed on the TARGET FILE's location, not the session cwd, so it
 # stays correct when a session edits files outside the directory it started in.
 #
 # Allowed (exit 0, no output):
 #   - no file path in the payload, or jq is unavailable
-#   - the path is not inside a git repository
+#   - outside a repository AND not a project (see lib.sh#wt_uninit_project,
+#     which also exempts temp dirs, ~/.claude, ~/.config, and $HOME itself)
 #   - the path is inside a linked worktree (i.e. already isolated)
 #   - HEAD is detached, or is not the default branch
+#   - a repository with no commits yet: the default branch ref does not exist,
+#     so a project that was just `git init`ed is not immediately re-blocked
 #   - the escape-hatch marker <git-common-dir>/claude-allow-main exists
 #
 # stdin: the PreToolUse hook payload. stdout: nothing, or a deny decision.
@@ -38,7 +47,58 @@ agent_id=$(printf '%s' "$payload" | jq -r '.agent_id // empty' 2>/dev/null)
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-wt_detect "$(dirname "$file")" || allow
+if ! wt_detect "$(dirname "$file")"; then
+  # Not a git repository at all. Usually fine -- but an un-versioned *project*
+  # has no branch, no history, and no undo, which is a bigger hole in "work
+  # from a known state" than anything this hook guards against downstream.
+  wt_uninit_project "$(dirname "$file")" || allow
+
+  if [ -n "$agent_id" ]; then
+    read -r -d '' reason <<EOF || true
+Blocked: ${file} is inside a project that is not under version control.
+
+${WT_PROJECT} looks like a project (found ${WT_PROJECT_MARKER}) but has no git
+repository, so there is nothing to undo this edit with. Setting that up is the
+main session's job, not a subagent's.
+
+Stop editing and return what you have: the change you intended to make, the file
+it belongs in, and why. Reads are unaffected.
+EOF
+  else
+    read -r -d '' reason <<EOF || true
+Blocked: ${file} is inside a project that is not under version control.
+
+${WT_PROJECT} looks like a project (found ${WT_PROJECT_MARKER}) but has no git
+repository -- no branch, no history, and no way to undo this edit.
+
+Ask the user before doing anything. Propose running, in ${WT_PROJECT}:
+
+  git init -b main
+  git add -A
+  git commit -m "initial commit"
+
+Show them what would be staged first (git status --short in that directory), so
+nothing unexpected -- secrets, build output, large binaries -- lands in the
+first commit. Offer to add a .gitignore if the listing warrants one.
+
+Do not run it without their agreement. If they decline, this directory can be
+silenced permanently with:  touch ${WT_PROJECT}/.claude-allow-no-git
+
+Once the repository exists this edit proceeds normally: a repository with no
+commits yet is not guarded.
+EOF
+  fi
+
+  jq -n --arg r "$reason" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: $r
+    }
+  }'
+  exit 0
+fi
+
 wt_guarded || allow
 
 # Built ahead of the heredoc so the trailing newline survives (a $(...) inside
