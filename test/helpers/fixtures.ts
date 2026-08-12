@@ -50,6 +50,28 @@ export function seedCatalog(catalogRoot: string): void {
   );
 }
 
+/**
+ * Add a hook to a seeded catalog. Opt-in rather than part of `seedCatalog`
+ * because several suites assert the fixture catalog's exact asset count.
+ *
+ * The scripts are written non-executable on purpose, so a test can observe
+ * `installAsset` adding the exec bit (a hook that installs without it fails at
+ * runtime with a bare "permission denied").
+ */
+export function seedHook(catalogRoot: string, name = 'guard-main'): string {
+  const dir = path.join(catalogRoot, 'hooks', name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'HOOK.md'),
+    `---\nname: ${name}\ndescription: Test fixture hook.\nevents:\n` +
+      '  - event: PreToolUse\n    matcher: Edit|Write\n    command: guard.sh\n' +
+      '  - event: SessionStart\n    command: hello.sh\n---\n\nFixture hook body.\n',
+  );
+  fs.writeFileSync(path.join(dir, 'guard.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+  fs.writeFileSync(path.join(dir, 'hello.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+  return dir;
+}
+
 export function setupSandbox(): Sandbox {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nfg-test-home-'));
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nfg-test-repo-'));

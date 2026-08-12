@@ -5,8 +5,10 @@ import { color } from '../core/color.js';
 import { ghAuthStatus, remoteUrl } from '../core/git.js';
 import { catalogDir, configDir, globalClaudeDir, repoRoot } from '../core/paths.js';
 import { loadConfig } from '../core/config.js';
+import * as ledger from '../core/ledger.js';
 import { agentStatus } from '../core/scheduler.js';
 import { buildListing } from '../core/service.js';
+import { registeredEvents, settingsPath } from '../core/settings.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -187,14 +189,16 @@ export async function runDoctor(): Promise<DoctorReport> {
       fix: 'Re-clone the repo -- catalog/ should ship with it.',
     });
   } else {
-    const skillsDir = path.join(catalog, 'skills');
-    const agentsDir = path.join(catalog, 'agents');
-    const commandsDir = path.join(catalog, 'commands');
-    const count = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).length : 0);
+    const count = (sub: string) => {
+      const dir = path.join(catalog, sub);
+      return fs.existsSync(dir) ? fs.readdirSync(dir).length : 0;
+    };
     checks.push({
       name: 'catalog/',
       status: 'ok',
-      message: `${catalog} readable (${count(skillsDir)} skills, ${count(agentsDir)} agents, ${count(commandsDir)} commands).`,
+      message:
+        `${catalog} readable (${count('skills')} skills, ${count('agents')} agents, ` +
+        `${count('commands')} commands, ${count('hooks')} hooks).`,
     });
   }
 
@@ -239,8 +243,83 @@ export async function runDoctor(): Promise<DoctorReport> {
     });
   }
 
+  // 10. Hook registration. Hooks are the one asset type whose enablement isn't
+  // presence-of-file: the scripts can be perfectly installed while
+  // settings.json has drifted (hand-edited, or written by an older manifest),
+  // in which case the hook is silently dead. Nothing else in nfg would notice.
+  checks.push(...hookRegistrationChecks());
+
   const ok = checks.every((c) => c.status !== 'fail');
   return { checks, ok };
+}
+
+/** Reconcile every installed hook's ledger entry against the settings.json it
+ * was registered in, and against the scripts those stanzas point at. */
+function hookRegistrationChecks(): DoctorCheck[] {
+  const installed = ledger.listInstalled().filter((entry) => entry.type === 'hook');
+  if (installed.length === 0) return [];
+
+  const problems: string[] = [];
+  for (const entry of installed) {
+    const claudeDir = entry.scope === 'project' && entry.projectPath
+      ? path.join(entry.projectPath, '.claude')
+      : globalClaudeDir();
+
+    let registered: string[];
+    try {
+      registered = registeredEvents(claudeDir, entry.name);
+    } catch (err) {
+      problems.push(`"${entry.name}" (${entry.scope}): ${(err as Error).message}`);
+      continue;
+    }
+
+    if (registered.length === 0) {
+      problems.push(
+        `"${entry.name}" (${entry.scope}) is installed but not registered in ${settingsPath(claudeDir)} -- it never runs`,
+      );
+      continue;
+    }
+
+    const expected = entry.registeredEvents ?? [];
+    const missing = expected.filter((event) => !registered.includes(event));
+    if (missing.length > 0) {
+      problems.push(`"${entry.name}" (${entry.scope}) is missing registrations for: ${missing.join(', ')}`);
+    }
+
+    if (!fs.existsSync(entry.targetPath)) {
+      problems.push(`"${entry.name}" (${entry.scope}) is registered but its scripts are gone from ${entry.targetPath}`);
+      continue;
+    }
+    const notExecutable = fs
+      .readdirSync(entry.targetPath, { withFileTypes: true })
+      .filter((f) => f.isFile() && f.name.endsWith('.sh'))
+      .filter((f) => {
+        try {
+          fs.accessSync(path.join(entry.targetPath, f.name), fs.constants.X_OK);
+          return false;
+        } catch {
+          return true;
+        }
+      })
+      .map((f) => f.name);
+    if (notExecutable.length > 0) {
+      problems.push(`"${entry.name}" (${entry.scope}) has non-executable scripts: ${notExecutable.join(', ')}`);
+    }
+  }
+
+  if (problems.length === 0) {
+    return [{
+      name: 'hook registration',
+      status: 'ok',
+      message: `${installed.length} installed hook(s) registered and executable.`,
+    }];
+  }
+  return [{
+    name: 'hook registration',
+    status: 'warn',
+    message: problems.join('; '),
+    fix: 'Re-run `nfg enable hook <name>` to re-register it (idempotent), or `nfg disable hook <name>` to remove it cleanly.',
+  }];
 }
 
 export function printDoctorReport(report: DoctorReport, json: boolean): void {

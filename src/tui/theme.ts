@@ -1,4 +1,4 @@
-import type { AssetType } from '../core/frontmatter.js';
+import { ASSET_TYPES, type AssetType } from '../core/frontmatter.js';
 import type { ListStatus } from '../core/service.js';
 
 /**
@@ -43,11 +43,14 @@ export const layout = {
   chromeLines: 5,
 } as const;
 
-export const ASSET_TYPES: readonly AssetType[] = ['skill', 'agent', 'command'];
+/** Tab order == the canonical asset-type order, re-exported so `tui/*`
+ * components keep importing everything presentational from this one module. */
+export { ASSET_TYPES };
 
 export function assetTypeLabel(type: AssetType): string {
   if (type === 'skill') return 'Skills';
   if (type === 'agent') return 'Agents';
+  if (type === 'hook') return 'Hooks';
   return 'Commands';
 }
 

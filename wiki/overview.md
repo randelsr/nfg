@@ -1,8 +1,9 @@
 # nfg — overview
 
 `nfg` is a personal CLI that installs, removes, and keeps updated your Claude Code **skills, agents,
-and commands** — individually — across every machine you work on, backed by a single private GitHub
-monorepo. `gh` (GitHub CLI) is a hard prerequisite, assumed present + authenticated on every device.
+commands, and hooks** — individually — across every machine you work on, backed by a single private
+GitHub monorepo. `gh` (GitHub CLI) is a hard prerequisite, assumed present + authenticated on every
+device.
 
 ## Mental model
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { hashPath, installAsset, isDirType, removeAsset, targetPathFor } from '../src/core/installer.js';
+import { hashPath, installAsset, isDirType, manifestFileFor, removeAsset, targetPathFor } from '../src/core/installer.js';
 
 describe('installer', () => {
   let tmp: string;
@@ -139,6 +139,56 @@ describe('installer', () => {
       fs.writeFileSync(path.join(dir2, 'two.txt'), 'content');
 
       expect(hashPath(dir1)).not.toBe(hashPath(dir2));
+    });
+  });
+
+  describe('hooks', () => {
+    /** A catalog-side hook whose scripts are deliberately NOT executable. */
+    function sourceHook(): string {
+      const src = path.join(tmp, 'catalog', 'hooks', 'guard-main');
+      fs.mkdirSync(path.join(src, 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(src, 'HOOK.md'), '---\nname: guard-main\n---\n');
+      fs.writeFileSync(path.join(src, 'guard.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      fs.writeFileSync(path.join(src, 'nested', 'deep.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      fs.writeFileSync(path.join(src, 'notes.md'), 'not a script\n', { mode: 0o644 });
+      return src;
+    }
+
+    it('installs as a directory, like a skill', () => {
+      expect(isDirType('hook')).toBe(true);
+      expect(manifestFileFor('hook')).toBe('HOOK.md');
+      expect(manifestFileFor('agent')).toBeNull();
+      expect(targetPathFor('hook', 'guard-main', '/c')).toBe(path.join('/c', 'hooks', 'guard-main'));
+    });
+
+    it('makes every .sh executable, recursively, and leaves other files alone', () => {
+      const claudeDir = path.join(tmp, 'claude');
+      const { targetPath } = installAsset(sourceHook(), 'hook', 'guard-main', claudeDir);
+
+      const isExec = (rel: string) => {
+        try {
+          fs.accessSync(path.join(targetPath, rel), fs.constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      // A hook that arrives without the exec bit fails at runtime with a bare
+      // "permission denied" and no hint as to why.
+      expect(isExec('guard.sh')).toBe(true);
+      expect(isExec(path.join('nested', 'deep.sh'))).toBe(true);
+      expect(isExec('notes.md')).toBe(false);
+    });
+
+    it('checksums by content, so chmod does not make a fresh install look stale', () => {
+      const claudeDir = path.join(tmp, 'claude');
+      const src = sourceHook();
+      const { targetPath, checksum } = installAsset(src, 'hook', 'guard-main', claudeDir);
+      // service.ts compares the catalog hash against the installed hash to
+      // decide "up-to-date"; if chmod moved the hash, every enable would report
+      // itself as needing a refresh forever.
+      expect(checksum).toBe(hashPath(src));
+      expect(hashPath(targetPath)).toBe(hashPath(src));
     });
   });
 });

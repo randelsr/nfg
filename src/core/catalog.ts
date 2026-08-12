@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { catalogDir } from './paths.js';
-import { parseFrontmatter, validateFrontmatter, type AssetType } from './frontmatter.js';
+import { parseFrontmatter, parseHookEvents, validateFrontmatter, type AssetType, type HookEvent } from './frontmatter.js';
 
 /**
  * Scans catalog/{skills,agents,commands} into a normalized index of
@@ -13,13 +13,16 @@ export interface CatalogAsset {
   type: AssetType;
   name: string;
   description: string;
-  /** Absolute source path: the skill's directory (for `isDir: true`), or the
-   * agent/command's single `.md` file. This is exactly what `installer.ts`
-   * copies from. */
+  /** Absolute source path: the skill's/hook's directory (for `isDir: true`),
+   * or the agent/command's single `.md` file. This is exactly what
+   * `installer.ts` copies from. */
   path: string;
-  /** True for skills (directory installs, SKILL.md + optional supporting
-   * files); false for agents/commands (single `.md` file). */
+  /** True for skills and hooks (directory installs, SKILL.md / HOOK.md +
+   * supporting files); false for agents/commands (single `.md` file). */
   isDir: boolean;
+  /** Event bindings declared by a hook's HOOK.md, which `core/settings.ts`
+   * registers on enable. Undefined for every other asset type. */
+  events?: HookEvent[];
 }
 
 export interface CatalogIssue {
@@ -59,8 +62,19 @@ function scanMdDir(root: string, sub: string, type: AssetType): { assets: Catalo
   return { assets, issues };
 }
 
-function scanSkills(root: string): { assets: CatalogAsset[]; issues: CatalogIssue[] } {
-  const dir = path.join(root, 'skills');
+/**
+ * Scan a directory-asset tree (`skills/`, `hooks/`) where each child directory
+ * is one asset carrying a `manifest` file at its root. Shared by skills and
+ * hooks -- they differ only in that filename and, for hooks, the extra
+ * `events:` bindings lifted onto the asset.
+ */
+function scanDirAssets(
+  root: string,
+  sub: string,
+  type: AssetType,
+  manifest: string,
+): { assets: CatalogAsset[]; issues: CatalogIssue[] } {
+  const dir = path.join(root, sub);
   const assets: CatalogAsset[] = [];
   const issues: CatalogIssue[] = [];
   if (!fs.existsSync(dir)) return { assets, issues };
@@ -69,40 +83,46 @@ function scanSkills(root: string): { assets: CatalogAsset[]; issues: CatalogIssu
     if (!entry.isDirectory()) continue;
     const name = entry.name;
     const dirPath = path.join(dir, name);
-    const skillFile = path.join(dirPath, 'SKILL.md');
-    if (!fs.existsSync(skillFile)) {
-      issues.push({ type: 'skill', name, path: dirPath, errors: ['Missing SKILL.md'] });
+    const manifestFile = path.join(dirPath, manifest);
+    if (!fs.existsSync(manifestFile)) {
+      issues.push({ type, name, path: dirPath, errors: [`Missing ${manifest}`] });
       continue;
     }
     try {
-      const { data } = parseFrontmatter(fs.readFileSync(skillFile, 'utf8'));
-      const validation = validateFrontmatter('skill', data);
+      const { data } = parseFrontmatter(fs.readFileSync(manifestFile, 'utf8'));
+      const validation = validateFrontmatter(type, data);
       if (!validation.valid) {
-        issues.push({ type: 'skill', name, path: dirPath, errors: validation.errors });
+        issues.push({ type, name, path: dirPath, errors: validation.errors });
         continue;
       }
-      assets.push({ type: 'skill', name, description: String(data.description), path: dirPath, isDir: true });
+      const asset: CatalogAsset = { type, name, description: String(data.description), path: dirPath, isDir: true };
+      // validateFrontmatter already proved these parse; re-parsing here just
+      // lifts them onto the asset for `enable` to register.
+      if (type === 'hook') asset.events = parseHookEvents(data.events).events;
+      assets.push(asset);
     } catch (err) {
-      issues.push({ type: 'skill', name, path: dirPath, errors: [`Failed to parse frontmatter: ${(err as Error).message}`] });
+      issues.push({ type, name, path: dirPath, errors: [`Failed to parse frontmatter: ${(err as Error).message}`] });
     }
   }
   return { assets, issues };
 }
 
 /**
- * Scan catalog/{skills,agents,commands} under `root` (default: the resolved
- * repo's catalog/ dir) into a normalized index. Malformed assets (missing
- * required frontmatter fields, unparsable YAML, or a skill directory with no
- * SKILL.md) are reported as `issues` rather than thrown -- one bad asset
- * never prevents the rest of the catalog from loading.
+ * Scan catalog/{skills,agents,commands,hooks} under `root` (default: the
+ * resolved repo's catalog/ dir) into a normalized index. Malformed assets
+ * (missing required frontmatter fields, unparsable YAML, a skill directory with
+ * no SKILL.md, or a hook with bad `events:` bindings) are reported as `issues`
+ * rather than thrown -- one bad asset never prevents the rest of the catalog
+ * from loading.
  */
 export function listCatalog(root: string = catalogDir()): CatalogIndex {
-  const skills = scanSkills(root);
+  const skills = scanDirAssets(root, 'skills', 'skill', 'SKILL.md');
   const agents = scanMdDir(root, 'agents', 'agent');
   const commands = scanMdDir(root, 'commands', 'command');
+  const hooks = scanDirAssets(root, 'hooks', 'hook', 'HOOK.md');
   return {
-    assets: [...skills.assets, ...agents.assets, ...commands.assets],
-    issues: [...skills.issues, ...agents.issues, ...commands.issues],
+    assets: [...skills.assets, ...agents.assets, ...commands.assets, ...hooks.assets],
+    issues: [...skills.issues, ...agents.issues, ...commands.issues, ...hooks.issues],
   };
 }
 

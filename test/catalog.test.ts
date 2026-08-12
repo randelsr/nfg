@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { findAsset, listCatalog } from '../src/core/catalog.js';
-import { setupSandbox, type Sandbox } from './helpers/fixtures.js';
+import { seedHook, setupSandbox, type Sandbox } from './helpers/fixtures.js';
 
 describe('catalog', () => {
   let sandbox: Sandbox;
@@ -13,6 +13,63 @@ describe('catalog', () => {
 
   afterEach(() => {
     sandbox.restore();
+  });
+
+  describe('hooks', () => {
+    it('scans a hook directory and lifts its event bindings onto the asset', () => {
+      seedHook(sandbox.catalogRoot);
+      const index = listCatalog();
+
+      const hook = index.assets.find((a) => a.type === 'hook')!;
+      expect(hook.name).toBe('guard-main');
+      expect(hook.isDir).toBe(true);
+      expect(hook.path).toBe(path.join(sandbox.catalogRoot, 'hooks', 'guard-main'));
+      expect(hook.events).toEqual([
+        { event: 'PreToolUse', matcher: 'Edit|Write', command: 'guard.sh' },
+        { event: 'SessionStart', command: 'hello.sh' },
+      ]);
+      expect(index.issues).toEqual([]);
+    });
+
+    it('leaves events undefined for every non-hook asset', () => {
+      seedHook(sandbox.catalogRoot);
+      const index = listCatalog();
+      for (const asset of index.assets.filter((a) => a.type !== 'hook')) {
+        expect(asset.events).toBeUndefined();
+      }
+    });
+
+    it('reports a hook with no HOOK.md as an issue', () => {
+      fs.mkdirSync(path.join(sandbox.catalogRoot, 'hooks', 'empty'), { recursive: true });
+      const index = listCatalog();
+      expect(index.issues).toContainEqual(
+        expect.objectContaining({ type: 'hook', name: 'empty', errors: ['Missing HOOK.md'] }),
+      );
+      expect(index.assets.some((a) => a.name === 'empty')).toBe(false);
+    });
+
+    it('reports a hook with bad event bindings as an issue, not an asset', () => {
+      const dir = path.join(sandbox.catalogRoot, 'hooks', 'broken');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'HOOK.md'),
+        '---\nname: broken\ndescription: Bad bindings.\nevents:\n  - event: NotAnEvent\n    command: x.sh\n---\n',
+      );
+
+      const index = listCatalog();
+      expect(index.assets.some((a) => a.name === 'broken')).toBe(false);
+      const issue = index.issues.find((i) => i.name === 'broken')!;
+      expect(issue.errors.join(' ')).toMatch(/not a known Claude Code hook event/);
+    });
+
+    it('does not let one broken hook hide the rest of the catalog', () => {
+      seedHook(sandbox.catalogRoot);
+      fs.mkdirSync(path.join(sandbox.catalogRoot, 'hooks', 'empty'), { recursive: true });
+
+      const index = listCatalog();
+      expect(index.assets.map((a) => a.name)).toContain('guard-main');
+      expect(index.assets.map((a) => a.name)).toContain('next-phase');
+    });
   });
 
   it('scans skills/agents/commands into a normalized index', () => {

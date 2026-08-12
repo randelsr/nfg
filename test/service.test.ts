@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveScope } from '../src/core/scope.js';
 import { disableAsset, enableAsset } from '../src/core/service.js';
 import * as ledger from '../src/core/ledger.js';
-import { setupSandbox, type Sandbox } from './helpers/fixtures.js';
+import { globalClaudeDir } from '../src/core/paths.js';
+import { seedHook, setupSandbox, type Sandbox } from './helpers/fixtures.js';
 
 describe('service: enable/disable', () => {
   let sandbox: Sandbox;
@@ -158,5 +159,94 @@ describe('service: enable/disable', () => {
     const scope = resolveScope({});
     const outcome = await enableAsset('skill', 'next-phase', scope, { cwd: projectRoot });
     expect(outcome.shadowNote).toBeNull();
+  });
+
+  /**
+   * Hooks are the one asset type whose enablement is not presence-of-file: the
+   * copy is only half of it, and settings.json is the other half. These cover
+   * both halves staying in step through enable, re-enable, and disable.
+   */
+  describe('hooks', () => {
+    beforeEach(() => {
+      seedHook(sandbox.catalogRoot);
+    });
+
+    const settingsFile = () => path.join(globalClaudeDir(), 'settings.json');
+    const readSettings = () => JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+
+    it('copies the scripts AND registers them in settings.json', async () => {
+      const scope = resolveScope({});
+      const outcome = await enableAsset('hook', 'guard-main', scope);
+
+      expect(outcome.status).toBe('installed');
+      expect(fs.existsSync(path.join(outcome.entry.targetPath, 'guard.sh'))).toBe(true);
+      expect(Object.keys(readSettings().hooks)).toEqual(['PreToolUse', 'SessionStart']);
+    });
+
+    it('records the registered events on the ledger entry', async () => {
+      await enableAsset('hook', 'guard-main', resolveScope({}));
+      const entry = ledger.get('hook', 'guard-main', 'global', null)!;
+      expect(entry.registeredEvents).toEqual(['PreToolUse', 'SessionStart']);
+    });
+
+    it('re-enabling an up-to-date hook changes nothing', async () => {
+      const scope = resolveScope({});
+      await enableAsset('hook', 'guard-main', scope);
+      const before = fs.readFileSync(settingsFile(), 'utf8');
+
+      const again = await enableAsset('hook', 'guard-main', scope);
+      expect(again.status).toBe('up-to-date');
+      expect(fs.readFileSync(settingsFile(), 'utf8')).toBe(before);
+    });
+
+    it('repairs a settings.json that drifted, without touching the files', async () => {
+      const scope = resolveScope({});
+      await enableAsset('hook', 'guard-main', scope);
+
+      // Simulate a hand-edited settings.json that dropped the registration.
+      fs.writeFileSync(settingsFile(), JSON.stringify({ env: { A: '1' } }, null, 2));
+
+      const outcome = await enableAsset('hook', 'guard-main', scope);
+      expect(outcome.status).toBe('up-to-date');
+      const settings = readSettings();
+      expect(Object.keys(settings.hooks)).toEqual(['PreToolUse', 'SessionStart']);
+      expect(settings.env).toEqual({ A: '1' });
+    });
+
+    it('disable removes the scripts and unregisters the events', async () => {
+      const scope = resolveScope({});
+      const enabled = await enableAsset('hook', 'guard-main', scope);
+
+      const outcome = disableAsset('hook', 'guard-main', scope);
+      expect(outcome.status).toBe('removed');
+      expect(outcome.unregisteredEvents).toEqual(['PreToolUse', 'SessionStart']);
+      expect(fs.existsSync(enabled.entry.targetPath)).toBe(false);
+      // No dangling stanza pointing at scripts that no longer exist.
+      expect(readSettings()).not.toHaveProperty('hooks');
+    });
+
+    it('unregisters even when the scripts already vanished out of band', async () => {
+      const scope = resolveScope({});
+      const enabled = await enableAsset('hook', 'guard-main', scope);
+      fs.rmSync(enabled.entry.targetPath, { recursive: true, force: true });
+
+      const outcome = disableAsset('hook', 'guard-main', scope);
+      expect(outcome.status).toBe('already-removed');
+      expect(outcome.unregisteredEvents).toEqual(['PreToolUse', 'SessionStart']);
+      expect(readSettings()).not.toHaveProperty('hooks');
+    });
+
+    it('reports no unregistered events for non-hook assets', async () => {
+      const scope = resolveScope({});
+      await enableAsset('skill', 'next-phase', scope);
+      expect(disableAsset('skill', 'next-phase', scope).unregisteredEvents).toEqual([]);
+    });
+
+    it('resolves the type from the name alone when unambiguous', async () => {
+      const scope = resolveScope({});
+      await enableAsset(undefined, 'guard-main', scope);
+      expect(ledger.get('hook', 'guard-main', 'global', null)).toBeDefined();
+      expect(disableAsset(undefined, 'guard-main', scope).type).toBe('hook');
+    });
   });
 });

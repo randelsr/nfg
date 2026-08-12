@@ -1,4 +1,4 @@
-import type { AssetType } from '../core/frontmatter.js';
+import { ASSET_TYPES, type AssetType } from '../core/frontmatter.js';
 import type { ScopeKind } from '../core/scope.js';
 import { findProjectRoot } from '../core/paths.js';
 import { buildListing, type ListRow } from '../core/service.js';
@@ -26,8 +26,8 @@ export interface ListJsonOutput {
 
 function parseTypeFilter(raw: string | undefined): AssetType | undefined {
   if (!raw) return undefined;
-  if (raw === 'skill' || raw === 'agent' || raw === 'command') return raw;
-  throw new Error(`Unknown --type "${raw}" -- expected one of: skill, agent, command.`);
+  if ((ASSET_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
+  throw new Error(`Unknown --type "${raw}" -- expected one of: ${ASSET_TYPES.join(', ')}.`);
 }
 
 function parseScopeFilter(raw: string | undefined): ScopeKind[] | undefined {

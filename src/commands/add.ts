@@ -4,13 +4,13 @@ import { execa } from 'execa';
 import * as clack from '@clack/prompts';
 import { listCatalog } from '../core/catalog.js';
 import { loadConfig, resolveEditor } from '../core/config.js';
-import { parseFrontmatter, validateFrontmatter, type AssetType } from '../core/frontmatter.js';
+import { ASSET_TYPES, parseFrontmatter, validateFrontmatter, type AssetType } from '../core/frontmatter.js';
 import * as git from '../core/git.js';
-import { isDirType } from '../core/installer.js';
+import { isDirType, manifestFileFor } from '../core/installer.js';
 import { catalogDir, repoRoot } from '../core/paths.js';
 import { resolveScope, type ScopeFlags, type ScopeKind } from '../core/scope.js';
 import { enableAsset, type EnableOutcome } from '../core/service.js';
-import { renderTemplate } from '../templates/index.js';
+import { renderTemplate, writeScaffoldExtras } from '../templates/index.js';
 
 /**
  * `nfg add <type> <name> [--no-edit] [--description <text>]`.
@@ -37,12 +37,11 @@ export interface AddCommandOptions extends ScopeFlags {
   yes?: boolean;
 }
 
-const VALID_TYPES: readonly AssetType[] = ['skill', 'agent', 'command'];
 /** Exported so the dashboard's `a`-key name prompt (tui/App.tsx) can
  * pre-validate before ever suspending the terminal, without duplicating
  * the pattern in two places. */
 export const ASSET_NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const TYPE_DIRS: Record<AssetType, string> = { skill: 'skills', agent: 'agents', command: 'commands' };
+const TYPE_DIRS: Record<AssetType, string> = { skill: 'skills', agent: 'agents', command: 'commands', hook: 'hooks' };
 
 export interface AddOutcome {
   type: AssetType;
@@ -64,8 +63,8 @@ export interface AddOutcome {
 }
 
 function parseType(raw: string): AssetType {
-  if ((VALID_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
-  throw new Error(`Unknown asset type "${raw}" -- expected one of: ${VALID_TYPES.join(', ')}.`);
+  if ((ASSET_TYPES as readonly string[]).includes(raw)) return raw as AssetType;
+  throw new Error(`Unknown asset type "${raw}" -- expected one of: ${ASSET_TYPES.join(', ')}.`);
 }
 
 /** Where a newly-scaffolded asset's primary file lives in the catalog.
@@ -73,7 +72,8 @@ function parseType(raw: string): AssetType {
  * rooted at catalog/ instead of a .claude dir. */
 function catalogPathFor(type: AssetType, name: string): string {
   const base = path.join(catalogDir(), TYPE_DIRS[type], name);
-  return isDirType(type) ? path.join(base, 'SKILL.md') : `${base}.md`;
+  const manifest = manifestFileFor(type);
+  return manifest ? path.join(base, manifest) : `${base}.md`;
 }
 
 /** Remove a freshly-scaffolded (never-committed) asset -- used to clean up
@@ -128,7 +128,7 @@ function revalidate(type: AssetType, targetFile: string): { valid: boolean; erro
 
 export async function runAdd(typeArg: string | undefined, nameArg: string | undefined, options: AddCommandOptions): Promise<void> {
   if (!typeArg || !nameArg) {
-    throw new Error('Usage: nfg add <type> <name> -- type is one of skill, agent, command.');
+    throw new Error(`Usage: nfg add <type> <name> -- type is one of ${ASSET_TYPES.join(', ')}.`);
   }
   const type = parseType(typeArg);
   const name = nameArg;
@@ -180,6 +180,7 @@ export async function runAdd(typeArg: string | undefined, nameArg: string | unde
   const targetFile = catalogPathFor(type, name);
   fs.mkdirSync(path.dirname(targetFile), { recursive: true });
   fs.writeFileSync(targetFile, renderTemplate(type, name, description));
+  const extras = writeScaffoldExtras(type, targetFile, name);
 
   let edited = false;
   if (options.edit !== false) {
@@ -223,11 +224,15 @@ export async function runAdd(typeArg: string | undefined, nameArg: string | unde
   }
 
   const root = repoRoot();
-  const relPath = path.relative(root, targetFile).split(path.sep).join('/');
+  const toRel = (p: string): string => path.relative(root, p).split(path.sep).join('/');
+  const relPath = toRel(targetFile);
+  // A hook's scaffold is more than its manifest -- stage the stub script too,
+  // or the committed hook would reference a file that isn't in the catalog.
+  const relPaths = [relPath, ...extras.map(toRel)];
 
   let commitSha: string | null = null;
   try {
-    await git.commit(root, `add ${type}: ${name}`, [relPath]);
+    await git.commit(root, `add ${type}: ${name}`, relPaths);
     commitSha = await git.currentSha(root);
   } catch (err) {
     cleanupScaffold(type, targetFile);

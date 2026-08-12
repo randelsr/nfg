@@ -6,9 +6,15 @@
 - **project** — `<project>/.claude/…`. Targeted with `-p/--project`; the project root is the nearest
   ancestor of cwd containing `.git`, `.claude`, or `package.json`. `--project` with no project errors.
 
-Asset paths per scope (`src/core/installer.ts#targetPathFor`): skills install as a **directory**
-(`skills/<name>/` incl. supporting files); agents/commands as a single `.md`
-(`agents/<name>.md`, `commands/<name>.md`).
+Asset paths per scope (`src/core/installer.ts#targetPathFor`): skills and hooks install as a
+**directory** (`skills/<name>/`, `hooks/<name>/`, incl. supporting files); agents/commands as a single
+`.md` (`agents/<name>.md`, `commands/<name>.md`).
+
+Enablement is presence-of-file for every type **except hooks**, which additionally have to be named in
+that scope's `settings.json` — see
+[decisions/0004](../decisions/0004-hooks-need-settings-registration.md). Hooks also don't shadow: where
+a same-name skill or agent in the other scope wins outright, Claude Code runs the union of every
+scope's hooks, so `src/core/service.ts#precedenceWinner` returns null for them.
 
 ### Asset formats (Claude Code ground truth)
 
@@ -23,6 +29,12 @@ nfg only enforces the **required** frontmatter per type; the optional fields are
 - **Command** — single `commands/<name>.md`. Frontmatter: `description` (required). **Legacy form:**
   Claude Code has folded commands into skills, but the loose `commands/*.md` file still works, so nfg
   keeps `command` as a first-class type rather than dropping it.
+- **Hook** — directory `hooks/<name>/HOOK.md` (+ its scripts). Frontmatter: `name`, `description`,
+  `events` (all required). `events` is a list of `{event, command, matcher?, timeout?}`; `event` must
+  be one of Claude Code's hook event names and `command` is a path **relative to the hook's own
+  directory** (absolute paths and `..` are rejected — it gets joined onto the install dir to build what
+  goes into `settings.json`). Unlike the other three, this manifest is not the whole asset: the
+  bindings are the input to `settings.json` registration.
 
 ## Enablement = presence-of-file
 
