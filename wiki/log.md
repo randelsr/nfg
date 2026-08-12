@@ -2,6 +2,24 @@
 
 Newest first. One line per durable event: `## [YYYY-MM-DD] <op> | <title>`.
 
+## [2026-08-11] experiment | EnterWorktree does not fetch; hook now refreshes the base
+Established that `worktree.baseRef: fresh` uses `refs/remotes/origin/<default>` **as cached** and never
+fetches. Method: rewound the local `origin/main` ref to an older commit (`git update-ref`) while the
+real remote sat ahead, created a worktree, and got the stale commit as its base. In a PR-based workflow
+that goes out of date every time a PR merges, so "branch off main" quietly means "branch off main as of
+your last fetch". All three scripts now instruct a best-effort `git fetch --quiet origin` +
+`git merge --ff-only origin/<default>` before `EnterWorktree`; failure (offline, no remote, non-FF) is
+reported in one line and the worktree is created anyway.
+
+Also corrected a recommendation that would have been a regression. `baseRef: "head"` was proposed as
+"always branch off local" — wrong for a workflow with several branches in flight, since it bases a new
+worktree on whatever branch the shell is on and drags that branch's unmerged commits into the next PR.
+The setting was never changed (it remains unset → `fresh`), and `HOOK.md` now records why `head` is
+deliberately not used. The earlier "3 unpushed commits stranded" observation was likewise a misread:
+those commits were on a feature branch, and a new worktree correctly excludes them. The genuine defect
+was only ever the missing fetch. Verified: 298/298 vitest, `tsc --noEmit` clean, live message inspected
+against the installed hook.
+
 ## [2026-08-11] experiment | settled: EnterWorktree works in a repo with no origin
 Closed the one open unknown from the review pass. `worktree.baseRef` defaults to `fresh`, documented as
 branching from `origin/<default-branch>` — so a repository with no remote (exactly what the new

@@ -181,6 +181,19 @@ describe.skipIf(!hasJq)('worktree-per-task hook scripts', () => {
       expect(decisionFor(path.join(repo, 'file.txt'))).toBe('allow');
     });
 
+    it('tells Claude to refresh the base, because EnterWorktree does not fetch', () => {
+      // origin/<default> is only as current as the last fetch, so in a
+      // PR-based workflow it goes stale every time a PR merges.
+      const out = run('guard.sh', { tool_name: 'Edit', tool_input: { file_path: path.join(repo, 'file.txt') } });
+      const reason: string = JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
+
+      expect(reason).toContain('git fetch --quiet origin');
+      expect(reason).toContain('git merge --ff-only origin/main');
+      expect(reason).toMatch(/does NOT fetch/);
+      // Never a hard requirement -- offline must not wedge the workflow.
+      expect(reason).toMatch(/[Bb]est effort/);
+    });
+
     it('explains how to proceed, naming the tool, the convention and the escape hatch', () => {
       const out = run('guard.sh', { tool_name: 'Edit', tool_input: { file_path: path.join(repo, 'file.txt') } });
       const reason: string = JSON.parse(out).hookSpecificOutput.permissionDecisionReason;
@@ -232,6 +245,14 @@ describe.skipIf(!hasJq)('worktree-per-task hook scripts', () => {
       const out = run(script, { cwd }).trim();
       return out === '' ? '' : JSON.parse(out).hookSpecificOutput.additionalContext;
     };
+
+    it('carries the same refresh-the-base instruction as the guard', () => {
+      for (const script of ['nudge.sh', 'session-start.sh']) {
+        const context = contextFor(script, repo);
+        expect(context).toContain('git fetch --quiet origin');
+        expect(context).toContain('git merge --ff-only origin/main');
+      }
+    });
 
     it('authorizes EnterWorktree while sitting on the default branch', () => {
       // Without this the guard would be a dead end: EnterWorktree refuses to

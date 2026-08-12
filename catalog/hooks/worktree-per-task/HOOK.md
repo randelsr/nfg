@@ -22,14 +22,37 @@ Claude Code's `EnterWorktree` tool already does the real work: it creates a
 worktree under `.claude/worktrees/<name>`, branches it, and switches the
 session's working directory into it. This hook does two things around that tool.
 
-The base is governed by the `worktree.baseRef` setting, which defaults to
-`fresh` — `origin/<default-branch>`. **In a repository with no remote it falls
-back to `HEAD`** (verified against Claude Code 2.1.227 by removing `origin` and
-creating a worktree: it based off the session's `HEAD`, not the local default
+### Where the base comes from
+
+Governed by the `worktree.baseRef` setting, left at its default of `fresh` —
+`origin/<default-branch>`. Two behaviors matter, both verified against Claude
+Code 2.1.227:
+
+**It does not fetch.** Rewinding the cached `refs/remotes/origin/main` to an
+older commit while the real remote sat ahead produced a worktree based on the
+*stale* ref. So `origin/main` is only as current as your last `git fetch` —
+which, in a PR-based workflow, goes out of date every time a PR merges. This is
+why all three scripts tell Claude to refresh the base before creating a
+worktree:
+
+```sh
+git fetch --quiet origin
+git merge --ff-only origin/<default-branch>
+```
+
+Best effort, both of them: offline, no remote, or a non-fast-forward local
+branch just means the step is skipped and the worktree is created anyway.
+
+**With no remote it falls back to `HEAD`** (verified by removing `origin` and
+creating a worktree — it based off the session's `HEAD`, not the local default
 branch, and did not error). That matters because the missing-repository
 failsafe below creates exactly such repositories. It is also why the guard's
 "branched off `<branch>`" wording is accurate either way: the guard only fires
 when `HEAD` *is* the default branch, so the fallback lands on the same commit.
+
+`baseRef: "head"` is deliberately **not** used. With several branches in flight,
+it would base a new worktree on whatever branch the shell happens to be on,
+dragging that branch's unmerged commits into the next PR.
 
 **It authorizes it.** `EnterWorktree` deliberately refuses to fire unless the
 user asks for a worktree or project instructions call for one. `nudge.sh`

@@ -62,6 +62,12 @@ call EnterWorktree({name: "<type>-<slug>"}) before making changes -- type one of
 feat | fix | chore | docs | refactor | test. The branch is named worktree-<name>,
 so keep the name to hyphens (a "/" becomes "+").
 
+Refresh the base first, best effort -- EnterWorktree branches from
+origin/${WT_BRANCH} and does NOT fetch, so this is what keeps new work off a
+stale ${WT_BRANCH}:
+  git fetch --quiet origin
+  git merge --ff-only origin/${WT_BRANCH}
+
 ${existing_block}
 Read-only work -- questions, code reading, review -- needs no worktree.
 EOF

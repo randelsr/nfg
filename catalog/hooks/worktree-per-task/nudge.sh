@@ -51,6 +51,12 @@ edits on "${WT_BRANCH}" in this checkout are blocked by a PreToolUse hook.
 Name it "<type>-<slug>", type one of feat | fix | chore | docs | refactor | test
 (e.g. "fix-parse-crash"). EnterWorktree branches off ${WT_BRANCH} and names the
 branch worktree-<name>, so keep the name to hyphens (a "/" becomes "+").
+
+Refresh the base before creating it -- EnterWorktree branches from
+origin/${WT_BRANCH} and does NOT fetch, so without this you can start on a stale
+${WT_BRANCH}. Best effort; if either step fails, say so in one line and carry on:
+  git fetch --quiet origin
+  git merge --ff-only origin/${WT_BRANCH}
 ${existing_block}
 Read-only work -- questions, code reading, review -- needs no worktree.
 EOF

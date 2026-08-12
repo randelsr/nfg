@@ -137,11 +137,17 @@ Net-new work -- a bug fix, a feature, or any independent task -- starts in its o
 Claude worktree branched off ${WT_BRANCH}. You are authorized and expected to use the
 EnterWorktree tool here; this repository's policy requires it.
 
-  1. Call EnterWorktree({name: "<type>-<slug>"}), type one of
+  1. Refresh the base first. EnterWorktree branches from origin/${WT_BRANCH} and
+     does NOT fetch, so skipping this can start your work on a stale ${WT_BRANCH}
+     -- and the PR will show it. Best effort: if a step fails (offline, no
+     remote, not a fast-forward), mention it in one line and carry on.
+       git fetch --quiet origin
+       git merge --ff-only origin/${WT_BRANCH}
+  2. Call EnterWorktree({name: "<type>-<slug>"}), type one of
      feat | fix | chore | docs | refactor | test  -- e.g. "fix-parse-crash".
      The branch is named worktree-<name>, so keep the name to hyphens
      (a "/" in the name becomes "+").
-  2. Redo this edit inside the worktree.
+  3. Redo this edit inside the worktree.
 
 If the work you are continuing is already in this working tree (uncommitted), a
 worktree would strand it -- it branches from a committed ref, never from your
