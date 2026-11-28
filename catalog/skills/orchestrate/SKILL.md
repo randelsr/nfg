@@ -1,7 +1,6 @@
 ---
 name: orchestrate
 description: Orchestrate phased implementation — verify each completed phase against its completion document, then call /next-phase until all queued phases are done. At the program boundary (every queued phase complete and verified) synthesize the program into the wiki via the librarian, reconcile with wiki-lint, and only then sweep the spent .plans/ docs — or archive them instead if the program is paused rather than completed. Uses sonnet-class agents for implementation.
-disable-model-invocation: true
 ---
 
 You are now an orchestration agent driving a full phased program end to end.
